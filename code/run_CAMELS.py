@@ -36,6 +36,28 @@ def positive_int(value: str) -> int:
     return number
 
 
+def parse_seeds(values: list[str]) -> list[int]:
+    """Parse one or more seeds supplied as separate or comma-separated values."""
+    seeds = []
+    for value in values:
+        for token in value.split(","):
+            token = token.strip()
+            if not token:
+                continue
+            try:
+                seed = int(token)
+            except ValueError as error:
+                raise ValueError(
+                    f"invalid seed {token!r}: expected an integer"
+                ) from error
+            if not 0 <= seed < 2**32:
+                raise ValueError("seeds must be between 0 and 4294967295")
+            seeds.append(seed)
+    if not seeds:
+        raise ValueError("--seeds must contain at least one integer seed")
+    return seeds
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -70,10 +92,11 @@ def parse_args(argv=None):
         "--gpu", type=int, help="CUDA device index, equivalent to --device cuda:N"
     )
     parser.add_argument(
-        "--seed",
-        type=int,
-        default=config.DEFAULT_SEED,
-        help="Random seed (default: 325)",
+        "--seeds",
+        nargs="+",
+        required=True,
+        metavar="SEED",
+        help="One or more random seeds, separated by spaces or commas",
     )
     parser.add_argument(
         "--epochs",
@@ -99,8 +122,10 @@ def parse_args(argv=None):
         help="Run on the first N gauges for a local check",
     )
     args = parser.parse_args(argv)
-    if not 0 <= args.seed < 2**32:
-        parser.error("--seed must be between 0 and 4294967295")
+    try:
+        args.seeds = parse_seeds(args.seeds)
+    except ValueError as error:
+        parser.error(str(error))
     try:
         args.device = resolve_device(
             f"cuda:{args.gpu}" if args.gpu is not None else args.device
@@ -163,30 +188,12 @@ def main(argv=None):
     args = parse_args(argv)
     archive = CamelsUS(args.data_dir, args.basins, args.forcing_format)
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    run_dir = Path(
-        mkdtemp(prefix=f"triflow_moe_seed_{args.seed}_", dir=args.output_dir.resolve())
-    )
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(message)s",
-        handlers=[
-            logging.StreamHandler(),
-            logging.FileHandler(run_dir / "run_progress.txt", encoding="utf-8"),
-        ],
-    )
-    LOGGER.info(
-        "TriFlow-MoE | seed %d | %s | %d basins | %s forcing",
-        args.seed,
-        args.device,
-        len(args.basins),
-        archive.forcing_format,
-    )
-    LOGGER.info("Run directory: %s", run_dir)
     splits, scaler = build_datasets(
         archive, config.PERIODS, config.SEQUENCE_LENGTH, config.WARMUP_DAYS
     )
-    for name, basins in splits.items():
-        LOGGER.info("%s windows: %d", name, sum(map(len, basins.values())))
+    window_counts = {
+        name: sum(map(len, basins.values())) for name, basins in splits.items()
+    }
 
     p_index = DYNAMIC_COLUMNS.index("prcp_daymet")
     parameters = {
@@ -197,64 +204,89 @@ def main(argv=None):
         "precip_mean": scaler["x_d_mean"][p_index],
         "precip_std": scaler["x_d_std"][p_index],
     }
-    random.seed(args.seed)
-    np.random.seed(args.seed)
-    torch.manual_seed(args.seed)
-    model = TriFlowMoE(parameters).to(args.device)
-    run_config = {
-        "model": "TriFlow-MoE",
-        "seed": args.seed,
-        "device": str(args.device),
-        "pytorch_version": str(torch.__version__),
-        "data_dir": str(args.data_dir.resolve()),
-        "forcing_format": archive.forcing_format,
-        "basin_ids": args.basins,
-        "dynamic_columns": DYNAMIC_COLUMNS,
-        "static_columns": STATIC_COLUMNS,
-        "raw_columns": RAW_COLUMNS,
-        "periods": config.PERIODS,
-        "sequence_length": config.SEQUENCE_LENGTH,
-        "raw_warmup_days": config.WARMUP_DAYS,
-        "batch_size": args.batch_size,
-        "eval_batch_size": args.eval_batch_size,
-        "max_epochs": args.epochs,
-        "learning_rate": config.LEARNING_RATE,
-        "lr_step_epochs": config.LR_STEP_EPOCHS,
-        "lr_gamma": config.LR_GAMMA,
-        "patience": config.PATIENCE,
-        "gradient_clip_norm": config.GRAD_CLIP_NORM,
-        "recharge_usage_floor": config.USAGE_FLOOR,
-        "recharge_usage_weight": config.USAGE_WEIGHT,
-    }
-    for name, value in (
-        ("model_config", parameters),
-        ("run_config", run_config),
-        ("scaler", scaler),
-    ):
-        (run_dir / f"{name}.json").write_text(
-            json.dumps(value, indent=2) + "\n", encoding="utf-8"
-        )
 
-    epoch, score = train(
-        model,
-        splits,
-        batch_size=args.batch_size,
-        eval_batch_size=args.eval_batch_size,
-        epochs=args.epochs,
-        device=args.device,
-        checkpoint=run_dir / "best_model.pt",
-    )
-    LOGGER.info(
-        "Testing checkpoint from epoch %d (validation median NSE %.5f)", epoch, score
-    )
-    results = predict(model, splits["test"], args.eval_batch_size, args.device)
-    summary = write_results(results, run_dir)
-    LOGGER.info(
-        "Test median NSE %.5f | test median KGE %.5f",
-        summary.loc["NSE", "median"],
-        summary.loc["KGE", "median"],
-    )
-    LOGGER.info("Completed: %s", run_dir)
+    for seed in args.seeds:
+        run_dir = Path(
+            mkdtemp(prefix=f"triflow_moe_seed_{seed}_", dir=args.output_dir.resolve())
+        )
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(message)s",
+            handlers=[
+                logging.StreamHandler(),
+                logging.FileHandler(run_dir / "run_progress.txt", encoding="utf-8"),
+            ],
+            force=True,
+        )
+        LOGGER.info(
+            "TriFlow-MoE | seed %d | %s | %d basins | %s forcing",
+            seed,
+            args.device,
+            len(args.basins),
+            archive.forcing_format,
+        )
+        LOGGER.info("Run directory: %s", run_dir)
+        for name, count in window_counts.items():
+            LOGGER.info("%s windows: %d", name, count)
+
+        random.seed(seed)
+        np.random.seed(seed)
+        torch.manual_seed(seed)
+        model = TriFlowMoE(parameters).to(args.device)
+        run_config = {
+            "model": "TriFlow-MoE",
+            "seed": seed,
+            "device": str(args.device),
+            "pytorch_version": str(torch.__version__),
+            "data_dir": str(args.data_dir.resolve()),
+            "forcing_format": archive.forcing_format,
+            "basin_ids": args.basins,
+            "dynamic_columns": DYNAMIC_COLUMNS,
+            "static_columns": STATIC_COLUMNS,
+            "raw_columns": RAW_COLUMNS,
+            "periods": config.PERIODS,
+            "sequence_length": config.SEQUENCE_LENGTH,
+            "raw_warmup_days": config.WARMUP_DAYS,
+            "batch_size": args.batch_size,
+            "eval_batch_size": args.eval_batch_size,
+            "max_epochs": args.epochs,
+            "learning_rate": config.LEARNING_RATE,
+            "lr_step_epochs": config.LR_STEP_EPOCHS,
+            "lr_gamma": config.LR_GAMMA,
+            "patience": config.PATIENCE,
+            "gradient_clip_norm": config.GRAD_CLIP_NORM,
+            "recharge_usage_floor": config.USAGE_FLOOR,
+            "recharge_usage_weight": config.USAGE_WEIGHT,
+        }
+        for name, value in (
+            ("model_config", parameters),
+            ("run_config", run_config),
+            ("scaler", scaler),
+        ):
+            (run_dir / f"{name}.json").write_text(
+                json.dumps(value, indent=2) + "\n", encoding="utf-8"
+            )
+
+        epoch, score = train(
+            model,
+            splits,
+            batch_size=args.batch_size,
+            eval_batch_size=args.eval_batch_size,
+            epochs=args.epochs,
+            device=args.device,
+            checkpoint=run_dir / "best_model.pt",
+        )
+        LOGGER.info(
+            "Testing checkpoint from epoch %d (validation median NSE %.5f)", epoch, score
+        )
+        results = predict(model, splits["test"], args.eval_batch_size, args.device)
+        summary = write_results(results, run_dir)
+        LOGGER.info(
+            "Test median NSE %.5f | test median KGE %.5f",
+            summary.loc["NSE", "median"],
+            summary.loc["KGE", "median"],
+        )
+        LOGGER.info("Completed: %s", run_dir)
 
 
 if __name__ == "__main__":

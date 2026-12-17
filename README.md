@@ -31,27 +31,7 @@ Existing prepared forcings in `basin_mean_forcing/all/<HUC>/<gauge_id>.csv` are 
 
 The neural inputs are daily precipitation, shortwave radiation, maximum and minimum air temperature, and vapor pressure, together with 13 static attributes. The physical backbone receives unstandardized forcings and [Hargreaves–Samani PET](https://doi.org/10.13031/2013.26773). Observations and predictions are expressed in mm/day.
 
-## Run the experiment
-
-Use Python 3.10 or later. Install the dependencies from the repository root. For CUDA, use the [PyTorch installation instructions](https://pytorch.org/get-started/locally/) to select the build for your system.
-
-```bash
-python -m pip install -r requirements.txt
-python code/run_CAMELS.py --help
-python -u code/run_CAMELS.py --data-dir /path/to/CAMELS_US --device cuda:0 --seed 325
-```
-
-Each invocation runs one seed. Use `--seed` for the other independent runs. Device `auto` selects CUDA device 0 if available and otherwise uses the CPU. `--device cpu`, `--debug-basins N`, and `--epochs 1` are available for local checks. `--batch-size` and `--eval-batch-size` can be lowered for devices with less memory.
-
-| Split | First target day | Last target day |
-| --- | --- | --- |
-| Training | 1999-10-01 | 2008-09-30 |
-| Validation | 1980-10-01 | 1989-09-30 |
-| Testing | 1989-10-01 | 1999-09-30 |
-
-All splits use the same gauge list. Each prediction uses a trailing 365-day input window and up to 365 preceding days of forcing for physical state initialization. Training-date forcings and observations determine the dynamic standardization and runoff-loss weights, respectively. The model is selected by median validation NSE. Adam starts at a learning rate of 0.001, decayed by 0.8 every five epochs. Training runs for up to 100 epochs with an early-stopping patience of 20 epochs.
-
-### Selected hyperparameters in Table S9
+## Selected hyperparameters in Table S9
 
 | Hyperparameter | Default |
 | --- | --- |

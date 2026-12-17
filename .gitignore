@@ -1,4 +1,4 @@
-﻿# Python caches and bytecode
+# Python caches and bytecode
 __pycache__/
 *.py[cod]
 *.pyo
@@ -14,7 +14,8 @@ venv/
 env/
 
 # Research data and model artifacts
-data/
+data/*
+!data/basins_camels_us_531.txt
 checkpoints/
 
 # Build and test outputs
